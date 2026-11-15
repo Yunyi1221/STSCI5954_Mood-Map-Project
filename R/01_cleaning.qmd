@@ -1,0 +1,249 @@
+---
+title: "[Data cleaning documentation] Mood Map"
+author: Tomttom
+format:
+  html:
+    css: documentation.css
+    toc: true
+    toc-location: right
+    number-depth: 3
+    theme: cerulean
+    embed-resources: true
+editor: source
+number-sections: true
+---
+
+```{r setup}
+#| label: setup
+#| message: false
+#| warning: false
+
+# load the libraries we will need in this document
+library(tidyverse)
+
+#load the functions that pre-written to clean the data
+source(if (file.exists("functions.R")) "functions.R" else file.path("R", "functions.R"))
+```
+
+**Input:** `data/raw/spotify_songs.csv`
+**Output:** `data/processed/songs_unique.csv` (one row per track),
+`data/processed/scaler.rds`, `output/tables/scaler.csv`
+
+
+
+## Domain problem formulation
+
+1.	Determining how the available Spotify audio data can be used to represent energy and happiness (and other additional features) 
+2.	Identify which factors are potentially correlated.
+3.	Create a 2D mood map where users can select a location on the screen and hear a song that matches their mood. 
+4.	Deliver actionable results about what accuracy of “mood” looks like in the map format, and evaluate locations accurately on the map corresponding to songs.
+5.	Developing an approach that allows newly added songs to be placed onto the existing map without recalculating or substantially changing the positions of existing songs.
+
+Key question: How can we use the audio features in the Spotify dataset to create a two-dimensional mood map that accurately represents the songs based on energy and happiness?
+
+## Step 1: Review background information {#sec:bg-info}
+
+### Information on data collection
+
+
+
+- The client provided `spotify_songs.csv`. 
+
+-	Spotify songs dataset (spotify_songs.csv) provided by the client.
+-	Observations: ~5000 songs from 6 main categories that include attributes about the song, including quantitative things like tempo and qualitative metrics (in quantitative formats) like “danceability”
+-	23 variables 
+-	We will designate two metrics as the response variable; right now the front-runners are energy and happiness (with the latter being something we can develop on our own using other variables and the former being contained within the dataset. 
+-	The songs span a few decades in range. 
+
+
+### Data dictionary
+
+```{r}
+#| label: data-dictionary
+tribble(
+  ~variable,          ~type,       ~description,
+  "track_id",         "character", "Spotify track ID (unique song key)",
+  "track_popularity", "integer",   "Popularity 0-100 (higher = more popular)",
+  "playlist_genre",   "character", "Genre of the playlist (6 values)",
+  "playlist_subgenre","character", "Subgenre of the playlist",
+  "danceability",     "0-1",       "How suitable for dancing",
+  "energy",           "0-1",       "Perceived intensity and activity",
+  "key",              "0-11",      "Pitch class (0 = C, 1 = C#, ...)",
+  "loudness",         "dB",        "Average loudness, typically -60 to 0",
+  "mode",             "0/1",       "0 = minor, 1 = major",
+  "speechiness",      "0-1",       "Presence of spoken words",
+  "acousticness",     "0-1",       "Confidence the track is acoustic",
+  "instrumentalness", "0-1",       "Likelihood the track has no vocals",
+  "liveness",         "0-1",       "Likelihood of a live audience",
+  "valence",          "0-1",       "Musical positiveness (sad -> happy)",
+  "tempo",            "BPM",       "Estimated tempo",
+  "duration_ms",      "ms",        "Track length"
+)
+
+```
+
+## Step 2: Load the data
+
+```{r}
+#| label: load
+#| message: false
+data_orig <- read_csv(data_path)
+
+# first 10 rows and dimension
+head(data_orig, 10)
+dim(data_orig)
+```
+
+## Step 3: Examine the data
+
+```{r}
+#| label: random-rows
+set.seed(5954)
+data_orig |> slice_sample(n = 5) |> glimpse()
+```
+
+### Invalid values
+
+```{r}
+#| label: invalid-values
+# Range of every audio feature
+data_orig |>
+  summarise(across(all_of(audio_features),
+                   list(min = min, q01 = ~ quantile(.x, .01, na.rm = TRUE),
+                        med = median, q99 = ~ quantile(.x, .99, na.rm = TRUE), max = max),
+                   .names = "{.col}__{.fn}")) |>
+  pivot_longer(everything(), names_to = c("feature", "stat"), names_sep = "__") |>
+  pivot_wider(names_from = stat, values_from = value)
+
+# Impossible or suspicious vals
+data_orig |>
+  summarise(tempo_zero       = sum(tempo == 0),
+            shorter_than_30s = sum(duration_ms < 30000),
+            longer_than_10m  = sum(duration_ms > 600000),
+            loudness_above_0 = sum(loudness > 0),
+            popularity_zero  = sum(track_popularity == 0))
+```
+
+
+Flag out or drop.
+
+
+### Missing values
+
+```{r}
+#| label: missing-values
+data_orig |>
+  summarise(across(everything(), ~ sum(is.na(.x)))) |>
+  pivot_longer(everything(), names_to = "column", values_to = "n_missing") |>
+  filter(n_missing > 0)
+
+# Are the missing values in the same rows?
+data_orig |> filter(is.na(track_name)) |> select(track_id, track_name, track_artist, track_album_name)
+```
+
+Only name/artist/album text is missing; audio features are
+complete, so these rows can stay.
+
+### Data format
+
+
+The observational unit for the mood map is a song, but the raw data has one
+row per (song, playlist), this is because some songs are in many album editions, so the data is not tidy for our purpose.
+
+```{r}
+#| label: duplicates
+cat("rows:", nrow(data_orig), " unique track_id:", n_distinct(data_orig$track_id), "\n")
+
+# How many playlists / genres does each track appear in?
+dup_info <- data_orig |>
+  group_by(track_id) |>
+  summarise(n_playlists = n(), n_genres = n_distinct(playlist_genre), .groups = "drop")
+count(dup_info, n_playlists)
+count(dup_info, n_genres)
+
+# Are audio features identical across copies of the same track? (expect all 0)
+data_orig |>
+  group_by(track_id) |>
+  summarise(across(all_of(audio_features), n_distinct), .groups = "drop") |>
+  summarise(across(all_of(audio_features), ~ sum(.x > 1)))
+
+# Same song, different track_id? (e.g. single vs album release)
+data_orig |>
+  distinct(track_id, .keep_all = TRUE) |>
+  count(track_name, track_artist, sort = TRUE) |>
+  filter(n > 1, !is.na(track_name)) |>
+  head(10)
+```
+
+- De-duplicate by `track_id` (features are identical across copies).
+- Genre for multi-genre tracks: the genre the track appears under most often
+  (ties -> alphabetically first); `genres` keeps the full list.
+- Same song with several `track_id`s (single/album/deluxe/remaster): kept as
+  separate tracks (each version has its own audio features).
+
+### Column names
+
+```{r}
+#| label: column-names
+names(data_orig)
+```
+
+Already consistent, no renaming needed.
+
+### Variable type
+
+```{r}
+#| label: variable-types
+data_orig |> select(key, mode, track_album_release_date) |> glimpse()
+
+# release date precision: full date, year-month, or year only
+table(nchar(data_orig$track_album_release_date))
+```
+Release date has mixed precision : some are yyyy-mm-dd, some are yyyy-mm, and others are year only.
+
+### Data specific explorations
+
+## Step 4: Clean the data
+
+The cleaning function lives in `R/clean_spotify.R`; each argument is one of the
+judgment calls above.
+
+```{r}
+#| label: print-cleaning-function
+#| eval: false
+#| file: clean_spotify.R
+```
+
+```{r}
+#| label: clean
+data_clean <- clean_spotify(data_orig,
+                            min_duration_ms = 30000,
+                            max_duration_ms = 600000,
+                            winsorize_probs = NULL)
+
+dim(data_clean)
+sum(data_clean$flag_outlier)
+count(data_clean, playlist_genre)
+```
+
+### Standardize the features (frozen scaler)
+
+Tempo, loudness and duration are on very different scales, so every feature is
+z-scored. Means and SDs come from the rows used to fit the map and are saved,
+because new songs must be scaled with exactly the same numbers.
+
+```{r}
+#| label: scaler
+fit_set <- data_clean |> filter(!flag_outlier)
+scaler  <- fit_scaler(prep_features(fit_set))
+round(rbind(mean = scaler$center, sd = scaler$scale), 3)
+```
+
+### Save the cleaned data
+
+```{r}
+#| label: save
+write_csv(data_clean, file.path(processed_dir, "songs_unique.csv"))
+saveRDS(scaler, file.path(processed_dir, "scaler.rds"))
+save_tab(tibble(feature = audio_features, mean = scaler$center, sd = scaler$scale), "scaler")
+```

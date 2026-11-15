@@ -1,0 +1,331 @@
+---
+title: "[EDA documentation] Mood Map"
+author: Tomttom
+format:
+  html:
+    css: documentation.css
+    toc: true
+    toc-location: right
+    number-depth: 3
+    theme: cerulean
+    df-print: kable
+    embed-resources: true
+editor: source
+number-sections: true
+---
+
+```{r setup}
+#| label: setup
+#| message: false
+#| warning: false
+
+# load the libraries we will need in this document
+library(tidyverse)
+library(patchwork)
+theme_set(theme_minimal(base_size = 11))
+
+source(if (file.exists("functions.R")) "functions.R" else file.path("R", "functions.R"))
+```
+
+**Input:** `data/raw/spotify_songs.csv` (cleaned here with `clean_spotify()`)
+**Output:** `output/figures/eda_*.png`, `output/tables/eda_*.csv`
+
+## Load and clean the data
+
+The raw data is cleaned inside this document with the same function and
+arguments as `01_cleaning.qmd`, for reproducibility.
+
+```{r}
+#| label: load-clean
+#| message: false
+data_orig  <- read_csv(data_path)
+data_clean <- clean_spotify(data_orig)
+dim(data_orig)
+dim(data_clean)
+```
+
+### Original vs cleaned data
+
+De-duplication changes the genre counts (a track in 3 pop playlists counted 3
+times in the raw data), so compare both.
+
+```{r}
+#| label: raw-vs-clean
+bind_rows(original = count(data_orig, playlist_genre),
+          cleaned  = count(data_clean, playlist_genre), .id = "data") |>
+  mutate(playlist_genre = as.character(playlist_genre)) |>
+  pivot_wider(names_from = data, values_from = n) |>
+  mutate(share_original = original / sum(original),
+         share_cleaned  = cleaned / sum(cleaned)) |>
+  save_tab("eda_genre_raw_vs_clean")
+```
+
+
+## Summarizing the data
+
+```{r}
+#| label: summary-table
+data_clean |>
+  select(all_of(audio_features), track_popularity, release_year) |>
+  pivot_longer(everything(), names_to = "variable") |>
+  group_by(variable) |>
+  summarise(min = min(value, na.rm = TRUE), mean = mean(value, na.rm = TRUE),
+            median = median(value, na.rm = TRUE), max = max(value, na.rm = TRUE)) |>
+  save_tab("eda_summary")
+```
+
+```{r}
+#| label: eda-distributions
+#| fig-height: 6
+data_clean |>
+  select(all_of(audio_features)) |>
+  pivot_longer(everything(), names_to = "feature") |>
+  ggplot(aes(value)) +
+  geom_histogram(bins = 40, fill = "grey40") +
+  facet_wrap(~ feature, scales = "free", ncol = 4) +
+  labs(title = "Distributions of audio features (unique tracks)", x = NULL, y = NULL)
+save_fig("eda_distributions", width = 10, height = 6)
+```
+
+energy leans high, loudness left-skewed
+speechiness/instrumentalness piled near 0
+tempo focused betwwen 100-150
+
+```{r}
+#| label: eda-genre
+data_clean |>
+  count(playlist_genre) |>
+  mutate(share = n / sum(n)) |>
+  ggplot(aes(reorder(playlist_genre, n), n)) +
+  geom_col(fill = "grey40") +
+  geom_text(aes(label = scales::percent(share, 0.1)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  labs(title = "Genre balance (unique tracks)", x = NULL, y = "tracks")
+save_fig("eda_genre_balance", width = 6, height = 4)
+
+# key and mode (categorical, not used in the map)
+count(data_clean, mode)
+```
+
+## Specific explorations and questions
+
+### Which audio features move together?
+
+```{r}
+#| label: eda-correlation
+#| fig-height: 5.5
+cor_mat <- cor(data_clean[, c(audio_features, "track_popularity", "release_year")],
+               use = "pairwise.complete.obs")
+as.data.frame(as.table(cor_mat)) |>
+  ggplot(aes(Var1, Var2, fill = Freq)) +
+  geom_tile() +
+  geom_text(aes(label = sprintf("%.2f", Freq)), size = 2.6) +
+  scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b",
+                       limits = c(-1, 1), name = "r") +
+  labs(title = "Correlation of audio features, popularity and year", x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+save_fig("eda_correlation", width = 8, height = 7)
+```
+High correlation(>0.3) : loudness and energy, valence and danceability.
+High negative correlation(<0.3) : energy/loudness and acousticness, duration and release year.
+
+### Which features separate the genres?
+
+We look on the five features that most represents mood: energy, valence, danceability, acousticness, tempo.
+Speechness, instrumentalness and liveness are permanently not considered.
+
+```{r}
+#| label: eda-genre-means
+data_clean |>
+  group_by(playlist_genre) |>
+  summarise(across(c(energy, valence, danceability, acousticness, tempo), mean)) |>
+  save_tab("eda_genre_means")
+
+data_clean |>
+  select(playlist_genre, energy, valence, danceability, acousticness) |>
+  pivot_longer(-playlist_genre, names_to = "feature") |>
+  ggplot(aes(playlist_genre, value)) +
+  geom_boxplot(outlier.size = 0.3) +
+  facet_wrap(~ feature, ncol = 2) +
+  labs(title = "Key features by genre", x = NULL, y = NULL)
+save_fig("eda_features_by_genre", width = 9, height = 6)
+```
+1) r&b has more acousticness and lower energy, while edm & rock are the opposite.
+2) latin and rap has more dancability.
+3) edm is significantly low in valence while latin is the highest.
+
+
+### Does musical mode (major/minor) or key relate to mood?
+
+`mode` is already numeric (0 = minor, 1 = major). Combining it with `key`
+(pitch class 0-11) gives 24 keys, e.g. C major or A minor. Key is circular
+(11 = B sits next to 0 = C), so it is compared as a category, not as a number.
+
+```{r}
+#| label: eda-mode
+# Major vs minor: share of songs and average mood features
+data_clean |>
+  group_by(mode) |>
+  summarise(n = n(), share = n / nrow(data_clean),
+            valence = mean(valence), energy = mean(energy),
+            danceability = mean(danceability)) |>
+  save_tab("eda_mode_summary")
+
+# Is there any difference in valence between major and minor?
+t.test(valence ~ mode, data = data_clean)
+
+data_clean |>
+  select(mode, valence, energy) |>
+  pivot_longer(c(valence, energy), names_to = "feature") |>
+  ggplot(aes(value, fill = mode)) +
+  geom_density(alpha = 0.4) +
+  facet_wrap(~ feature) +
+  labs(title = "Valence and energy by mode", x = NULL, fill = NULL)
+save_fig("eda_mode_density", width = 8, height = 4)
+
+# Share of major-key songs per genre
+data_clean |>
+  group_by(playlist_genre) |>
+  summarise(share_major = mean(mode == "major"))
+```
+
+```{r}
+#| label: eda-key-mode
+pitch_names <- c("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+key_mode <- data_clean |>
+  mutate(key_name = factor(pitch_names[as.integer(as.character(key)) + 1],
+                           levels = pitch_names),
+         key_mode = paste(key_name, mode)) |>
+  group_by(key_name, mode, key_mode) |>
+  summarise(n = n(),
+            # SEs first: summarise() overwrites valence/energy with their mean
+            valence_se = sd(valence) / sqrt(n), energy_se = sd(energy) / sqrt(n),
+            valence = mean(valence), energy = mean(energy),
+            .groups = "drop")
+save_tab(key_mode, "eda_key_mode")
+
+# Mean valence / energy for each of the 24 keys (+/- 2 standard errors);
+# dashed line = overall mean
+key_mode |>
+  pivot_longer(c(valence, energy), names_to = "feature", values_to = "mean") |>
+  mutate(se = ifelse(feature == "valence", valence_se, energy_se)) |>
+  ggplot(aes(mean, key_name, colour = mode)) +
+  geom_vline(data = data_clean |>
+               summarise(valence = mean(valence), energy = mean(energy)) |>
+               pivot_longer(everything(), names_to = "feature", values_to = "overall"),
+             aes(xintercept = overall), linetype = "dashed", colour = "grey50") +
+  geom_pointrange(aes(xmin = mean - 2 * se, xmax = mean + 2 * se),
+                  position = position_dodge(width = 0.5), size = 0.3) +
+  facet_wrap(~ feature, scales = "free_x") +
+  labs(title = "Mean valence and energy by key and mode",
+       x = "mean (+/- 2 SE)", y = NULL, colour = NULL)
+save_fig("eda_key_mode", width = 9, height = 6)
+```
+We can see that certain key and mode has a preference in energy and valence. However, the difference is small(around 0.07).
+
+#### How big are the key differences? (effect size)
+
+For each of the 24 keys, compare its songs with **all other songs** using
+Cohen's d = (mean of this key - mean of the rest) / overall SD.
+d does not depend on sample size, so it shows whether a difference is large
+enough to matter. Rule of thumb: |d| < 0.2 negligible, 0.2 small,
+0.5 medium, 0.8 large.
+
+```{r}
+#| label: eda-key-mode-effect
+key_df <- data_clean |>
+  mutate(key_name = factor(pitch_names[as.integer(as.character(key)) + 1],
+                           levels = pitch_names),
+         key_mode = paste(key_name, mode))
+
+effect_one <- function(feature) {
+  v <- key_df[[feature]]
+  key_df |>
+    mutate(value = v) |>
+    group_by(key_mode) |>
+    summarise(n = n(), mean_key = mean(value), .groups = "drop") |>
+    mutate(feature   = feature,
+           mean_rest = (sum(v) - mean_key * n) / (length(v) - n),
+           diff      = mean_key - mean_rest,
+           cohens_d  = diff / sd(v))
+}
+
+key_d <- bind_rows(effect_one("valence"), effect_one("energy")) |>
+  mutate(size = cut(abs(cohens_d), c(0, 0.2, 0.5, 0.8, Inf), right = FALSE,
+                    labels = c("negligible", "small", "medium", "large"))) |>
+  arrange(desc(abs(cohens_d)))
+save_tab(key_d, "eda_key_mode_effect_size")
+
+# Largest effects
+key_d |> select(key_mode, feature, n, diff, cohens_d, size) |> head(10)
+count(key_d, feature, size)
+
+key_d |>
+  mutate(key_mode = reorder(key_mode, cohens_d)) |>
+  ggplot(aes(cohens_d, key_mode)) +
+  geom_col(fill = "grey40") +
+  geom_vline(xintercept = c(-0.2, 0.2), linetype = "dashed", colour = "#b2182b") +
+  facet_wrap(~ feature) +
+  labs(title = "Effect size of each key vs all other songs",
+       subtitle = "red dashed lines: |d| = 0.2 (threshold for a small effect)",
+       x = "Cohen's d", y = NULL)
+save_fig("eda_key_mode_effect_size", width = 9, height = 7)
+```
+
+No key has reached a difference larger than 0.2, which is not large enough to matter for a mood map.
+
+
+```{r}
+#| label: eda-key-mode-variance
+
+r2 <- function(formula) summary(lm(formula, data = data_clean))$r.squared
+tibble(
+  predictor = c("mode", "key x mode (24 keys)", "genre (for comparison)"),
+  valence_R2 = c(r2(valence ~ mode), r2(valence ~ key * mode), r2(valence ~ playlist_genre)),
+  energy_R2  = c(r2(energy ~ mode),  r2(energy ~ key * mode),  r2(energy ~ playlist_genre))
+) |>
+  save_tab("eda_key_mode_r2")
+```
+
+
+
+### How do popularity and release year relate to mood features?
+
+```{r}
+#| label: eda-popularity-year
+p1 <- ggplot(data_clean, aes(track_popularity)) +
+  geom_histogram(bins = 40, fill = "grey40") +
+  labs(title = "Popularity", x = NULL)
+p2 <- data_clean |> filter(release_year >= 1960) |>
+  count(release_year) |>
+  ggplot(aes(release_year, n)) + geom_col(fill = "grey40") +
+  labs(title = "Release year", x = NULL)
+p3 <- data_clean |> filter(release_year >= 1960) |>
+  group_by(release_year) |>
+  summarise(energy = mean(energy), valence = mean(valence), .groups = "drop") |>
+  pivot_longer(-release_year) |>
+  ggplot(aes(release_year, value, colour = name)) + geom_line() +
+  labs(title = "Mean energy / valence by year", x = NULL, colour = NULL)
+save_fig("eda_popularity_year", (p1 | p2) / p3, width = 9, height = 6)
+```
+Despite some songs have 0 popularity, other songs' popularity are normal-like distributed around 50.
+There is a boom in song release around 2019 and 2020.
+For energy and valence, there is no significant relation except for low energy and high valence in the 1960s.
+
+## Explanatory plots
+
+A simple, intuitive map: valence (x) by energy (y).
+
+```{r}
+#| label: explanatory-valence-energy
+ggplot(data_clean, aes(valence, energy)) +
+  geom_bin_2d(bins = 40) +
+  scale_fill_viridis_c(name = "songs") +
+  coord_equal() +
+  labs(title = "Songs by valence and energy",
+       x = "valence (sad -> happy)", y = "energy (calm -> intense)")
+save_fig("eda_valence_energy", width = 6, height = 6)
+```
+Next step: Principal Component Analysis(PCA) map, use weighted factor as the axes.
+
