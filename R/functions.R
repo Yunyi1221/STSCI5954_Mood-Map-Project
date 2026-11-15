@@ -1,8 +1,7 @@
 # functions.R -- shared setup and helpers for every Mood Map document.
 # Each .qmd in R/ runs `source("functions.R")` in its setup chunk.
 
-# ---- paths ---------------------------------------------------------------
-# Project layout (Moodmap Project/):
+# paths
 #   data/raw/spotify_songs.csv   input (never modified)
 #   data/processed/              cleaned, de-duplicated data
 #   R/functions.R                this file (shared helpers)
