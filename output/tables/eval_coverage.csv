@@ -1,0 +1,4 @@
+measure,A_minmax,A_rank,B_minmax,B_rank
+empty_cells,0,0,0,0
+cells_lt10,0.01,0,0,0
+max_over_median,6.745562130177515,1.7057793345008756,2.326820603907638,2.0878734622144113

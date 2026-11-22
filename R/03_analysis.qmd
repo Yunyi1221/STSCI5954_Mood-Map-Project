@@ -1,0 +1,556 @@
+
+```{r}
+#| label: setup
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(scales)
+
+set.seed(5954)
+theme_set(theme_minimal(base_size = 11))
+
+# Shared paths, feature list and helpers (works from R/ or the project root)
+source(if (file.exists("functions.R")) "functions.R" else file.path("R", "functions.R"))
+
+# Cleaned data + frozen scaler from 01_cleaning.qmd
+songs   <- load_clean_songs()
+fit_set <- songs |> filter(!flag_outlier)   # rows used to fit the map
+scaler  <- readRDS(file.path(processed_dir, "scaler.rds"))
+Z_fit   <- apply_scaler(prep_features(fit_set), scaler)
+Z_all   <- apply_scaler(prep_features(songs), scaler)
+cat("songs:", nrow(songs), " fitting set:", nrow(fit_set), "\n")
+```
+
+Data preparation and EDA are in `01_cleaning.qmd` and `02_eda.qmd`; run
+`01_cleaning.qmd` first.
+
+# 3. Axis construction
+
+## 3A. Data-driven: PCA (and factor analysis)
+
+```{r}
+#| label: pca
+pca <- prcomp(Z_fit, center = FALSE, scale. = FALSE)  # already z-scored
+var_expl <- pca$sdev^2 / sum(pca$sdev^2)
+round(rbind(prop = var_expl, cum = cumsum(var_expl))[, 1:6], 3)
+save_tab(tibble(component = seq_along(var_expl), prop = var_expl, cum = cumsum(var_expl)), "pca_variance")
+
+orient_axes <- function(W, anchors = c("energy", "valence")) {
+  for (j in 1:2) if (W[anchors[j], j] < 0) W[, j] <- -W[, j]
+  W
+}
+W_pca <- orient_axes(pca$rotation[, 1:2])
+round(W_pca, 2)
+```
+
+### Parallel analysis: how many components are above noise?
+
+Parallel analysis compares each observed eigenvalue with the eigenvalues of
+data that have no correlation structure. We build the null data by shuffling
+every column of `Z_fit` independently (this keeps each feature's distribution
+but breaks the links between features), redo the PCA, and repeat 100 times.
+A component counts as "real" if its eigenvalue is above the 95th percentile of
+the null eigenvalues.
+
+```{r}
+#| label: parallel-analysis
+n_perm <- 100
+eig_obs  <- pca$sdev^2
+eig_null <- replicate(n_perm, prcomp(apply(Z_fit, 2, sample))$sdev^2)
+pa_tab <- tibble(component = seq_along(eig_obs),
+                 observed  = eig_obs,
+                 null_mean = rowMeans(eig_null),
+                 null_q95  = apply(eig_null, 1, quantile, 0.95)) |>
+  mutate(above_noise = observed > null_q95)
+pa_tab |> mutate(across(observed:null_q95, ~ round(.x, 3)))
+save_tab(pa_tab, "pca_parallel_analysis")
+cat("components above the null 95th percentile:", sum(pa_tab$above_noise), "\n")
+
+pa_tab |>
+  select(component, observed, null_q95) |>
+  pivot_longer(-component, names_to = "series", values_to = "eigenvalue") |>
+  mutate(series = recode(series, observed = "observed data",
+                         null_q95 = "shuffled data (95th pct.)")) |>
+  ggplot(aes(component, eigenvalue, colour = series, linetype = series)) +
+  geom_line() + geom_point() +
+  scale_x_continuous(breaks = seq_along(eig_obs)) +
+  scale_colour_manual(values = c("black", "grey55")) +
+  labs(title = "Scree plot with parallel analysis",
+       x = "principal component", y = "eigenvalue", colour = NULL, linetype = NULL) +
+  theme(legend.position = "bottom")
+save_fig("pca_scree_parallel", width = 7, height = 4.5)
+```
+
+With about 28,000 songs the null eigenvalues are all very close to 1 (from
+0.97 to 1.04), because random correlations are tiny in a sample this large.
+So parallel analysis here is close to the "eigenvalue > 1" rule, and with this
+much data even a weak component can pass it. It should be read as evidence
+that a component is not noise, not as proof of how many to keep.
+
+The result: PC1 (2.17) and PC2 (1.54) are far above the null line, so the two
+map axes are clearly real structure. PC3 (1.13) is also above the line
+(null 95th percentile about 1.02), so strictly speaking there is a third,
+weaker dimension (11.3% of the variance). Its loadings mix speechiness,
+liveness and tempo against duration, instrumentalness and danceability, which
+is hard to name as a mood. The client asked for a 2D map, so we keep two axes
+and list the third component as a limitation: some differences between songs
+(mainly live/spoken vs long/instrumental tracks) are not shown on the map.
+PC4 onward are at or below the null line.
+
+```{r}
+#| label: pca-varimax
+vm <- varimax(W_pca)
+W_vm <- orient_axes(unclass(vm$loadings))
+colnames(W_vm) <- c("RC1", "RC2")
+round(W_vm, 2)
+rot_angle <- acos(min(1, abs(vm$rotmat[1, 1]))) * 180 / pi
+cat("varimax rotation angle:", round(rot_angle, 1), "degrees\n")
+save_tab(tibble(feature = audio_features, PC1 = W_pca[, 1], PC2 = W_pca[, 2],
+                RC1 = W_vm[, 1], RC2 = W_vm[, 2]), "loadings_pca_varimax")
+```
+
+**Decision: plain PCA is the final Map A.** Varimax turns the PCA axes by only
+about 5 degrees, and the loadings barely change (no loading moves by more
+than about 0.05). So rotation does not make the axes easier to name. Plain PCA keeps
+two properties that the rotated version loses: PC1 is by definition the
+direction with the most variance, and the two axis scores are uncorrelated.
+It is also simpler to explain and to refit.
+
+The first two components explain 21.7% and 15.4% of the standardized variance
+(37.1% together). Components 3 to 6 all have eigenvalues near 1, which means
+features such as liveness, tempo and duration are mostly independent of the
+two map axes. A 2D map summarises the "big" structure, not every feature.
+
+Plain-language axis names (from the loadings above):
+
+* **PC1, Intensity: calm / acoustic -> loud / energetic.** Large positive
+  loadings for energy (0.61) and loudness (0.55), large negative for
+  acousticness (-0.49). Its correlation with energy is 0.90.
+  
+  
+* **PC2, Groove: long / instrumental -> danceable / upbeat.** Positive for
+  danceability (0.60), valence (0.54) and speechiness (0.35); negative for
+  instrumentalness (-0.30), duration (-0.25) and tempo (-0.23). Its
+  correlation with valence is 0.67, so it is the map's "positive mood"
+  direction, but it is driven by danceability as much as by valence.
+
+The two axes match the arousal (PC1) and valence-like (PC2) dimensions of the
+usual mood models, which is a good sign for interpretability. On the map we
+put Groove on x and Intensity on y, the same layout as Map B
+(valence x energy), so the two maps can be compared side by side.
+
+```{r}
+#| label: final-axes-A
+# Final Map A weights: x = PC2 (Groove), y = PC1 (Intensity)
+W_A <- W_pca[, c("PC2", "PC1")]
+colnames(W_A) <- c("groove", "intensity")
+axis_names_A <- c(x = "Groove: long / instrumental -> danceable / upbeat",
+                  y = "Intensity: calm / acoustic -> loud / energetic")
+round(W_A, 2)
+```
+
+```{r}
+#| label: factor-analysis
+fa2 <- factanal(Z_fit, factors = 2, rotation = "varimax")
+print(fa2$loadings, cutoff = 0.3)
+round(fa2$uniquenesses, 3)
+
+congruence <- function(a, b) abs(sum(a * b)) / sqrt(sum(a^2) * sum(b^2))
+L_fa <- unclass(fa2$loadings)
+cong_tab <- outer(1:2, 1:2, Vectorize(function(i, j) congruence(W_pca[, i], L_fa[, j])))
+dimnames(cong_tab) <- list(c("PC1", "PC2"), c("Factor1", "Factor2"))
+round(cong_tab, 2)
+save_tab(tibble(feature = audio_features, PC1 = W_pca[, 1], PC2 = W_pca[, 2],
+                FA1 = L_fa[, 1], FA2 = L_fa[, 2]), "loadings_pca_vs_fa")
+```
+
+**Factor analysis vs PCA.** The first factor tells the same story as PC1:
+energy (0.996), loudness (0.69) and, negatively, acousticness (-0.55); the
+congruence with PC1 is 0.98. The second factor points the same way as PC2
+(congruence 0.84) but is narrower: it is almost only danceability (0.997),
+with valence at 0.34 and everything else below 0.2. Energy and danceability
+get uniquenesses near 0 (about 0.005), a near-Heywood case where one factor
+simply copies one feature, so the FA solution is less trustworthy than it
+looks. Most other features have uniquenesses above 0.85, i.e. the 2-factor
+model leaves them almost entirely unexplained.
+
+So the two methods agree on the Intensity axis and broadly agree on the second
+axis (danceability plus valence as the "upbeat" direction). We keep PCA: it
+gives the same picture, it has no convergence or Heywood problems, and a new
+song is placed with a fixed weighted sum of its z-scores, whereas FA factor
+scores need an extra estimation step.
+
+```{r}
+#| label: loadings-plot
+loadings_df <- bind_rows(
+  as.data.frame(W_pca) |> setNames(c("axis1", "axis2")) |> mutate(method = "PCA"),
+  as.data.frame(W_vm)  |> setNames(c("axis1", "axis2")) |> mutate(method = "Varimax")
+) |>
+  mutate(feature = rep(audio_features, 2)) |>
+  pivot_longer(c(axis1, axis2), names_to = "axis", values_to = "loading")
+
+ggplot(loadings_df, aes(loading, reorder(feature, loading), fill = loading > 0)) +
+  geom_col(show.legend = FALSE) +
+  facet_grid(method ~ axis) +
+  labs(title = "Loadings of the two map axes", x = "loading", y = NULL)
+save_fig("axes_loadings", width = 8, height = 6)
+```
+
+## 3B. Theory-driven: valence x energy
+
+```{r}
+#| label: axes-b
+# Map B uses one feature per axis: x = valence (sad -> happy),
+# y = energy (calm -> intense). Written as a weight matrix so that Map A and
+# Map B go through exactly the same pipeline.
+# TODO (optional): a small composite, e.g. y = mean(energy, loudness).
+W_b <- matrix(0, nrow = length(audio_features), ncol = 2,
+              dimnames = list(audio_features, c("valence_axis", "energy_axis")))
+W_b["valence", 1] <- 1
+W_b["energy", 2]  <- 1
+```
+
+## 3C. Nonlinear reference: UMAP (reference only)
+
+UMAP is shown only for comparison: its axes have no meaning and new songs
+cannot be added without re-running it, so it is not a candidate for the final
+map.
+
+```{r}
+#| label: umap
+#| eval: !expr requireNamespace("uwot", quietly = TRUE)
+umap_idx <- sample(nrow(Z_fit), min(5000, nrow(Z_fit)))
+umap_xy  <- uwot::umap(Z_fit[umap_idx, ], n_neighbors = 30, min_dist = 0.3)
+tibble(u1 = umap_xy[, 1], u2 = umap_xy[, 2],
+       genre = fit_set$playlist_genre[umap_idx]) |>
+  ggplot(aes(u1, u2, colour = genre)) +
+  geom_point(size = 0.4, alpha = 0.5) +
+  labs(title = "UMAP of the audio features (5,000 tracks, reference only)",
+       x = "UMAP 1 (no meaning)", y = "UMAP 2 (no meaning)")
+save_fig("umap_reference", width = 7, height = 6)
+```
+
+# 4. Rescale to the unit square, freeze, export
+
+A map is fully described by: the scaler (means/SDs), the 2-column weight
+matrix, and the rescaling rule. `build_map()` stores all of it in one object.
+
+Two rescaling rules:
+
+* **min-max** with robust bounds (1st/99th percentile of the fitted scores,
+  values outside are clamped to 0/1). Keeps distances, but dense regions stay
+  dense.
+* **rank** (empirical CDF of the fitted scores). Spreads songs evenly along
+  each axis, so the square is used more uniformly, but distances lose meaning.
+
+```{r}
+#| label: build-map
+build_map <- function(Z, W, scaler, rescale = c("minmax", "rank"),
+                      probs = c(0.01, 0.99), name = NULL) {
+  rescale <- match.arg(rescale)
+  S <- Z %*% W                                     # raw axis scores
+  map <- list(name = name, features = rownames(W), scaler = scaler, W = W,
+              rescale = rescale)
+  if (rescale == "minmax") {
+    map$bounds <- apply(S, 2, quantile, probs = probs)  # 2 x 2: lo/hi per axis
+  } else {
+    map$ecdf <- lapply(seq_len(ncol(S)), function(j) ecdf(S[, j]))
+  }
+  map
+}
+
+score_to_unit <- function(S, map) {
+  U <- S
+  for (j in 1:2) {
+    U[, j] <- if (map$rescale == "minmax") {
+      lo <- map$bounds[1, j]; hi <- map$bounds[2, j]
+      pmin(pmax((S[, j] - lo) / (hi - lo), 0), 1)
+    } else {
+      map$ecdf[[j]](S[, j])
+    }
+  }
+  colnames(U) <- c("x", "y")
+  U
+}
+
+maps <- list(
+  A_minmax = build_map(Z_fit, W_A,   scaler, "minmax", name = "A: PCA, min-max"),
+  A_rank   = build_map(Z_fit, W_A,   scaler, "rank",   name = "A: PCA, rank"),
+  B_minmax = build_map(Z_fit, W_b,   scaler, "minmax", name = "B: valence x energy, min-max"),
+  B_rank   = build_map(Z_fit, W_b,   scaler, "rank",   name = "B: valence x energy, rank")
+)
+```
+
+The function that places songs (section 7 uses the same function for new
+songs) is defined here so that section 4 already uses it for the export:
+
+```{r}
+#| label: place-song
+#' Place songs on a frozen mood map.
+#' @param features data.frame with the columns in map$features (raw units).
+#' @param map      a map object from build_map().
+#' @return data.frame with x, y in [0, 1].
+place_song <- function(features, map) {
+  missing <- setdiff(map$features, names(features))
+  if (length(missing)) stop("missing features: ", paste(missing, collapse = ", "))
+  X <- prep_features(as.data.frame(features), map$features)
+  Z <- apply_scaler(X, map$scaler)
+  as.data.frame(score_to_unit(Z %*% map$W, map))
+}
+```
+
+```{r}
+#| label: export
+coords <- lapply(maps, place_song, features = songs)
+
+song_coords <- songs |>
+  select(track_id, track_name, track_artist, playlist_genre, genres,
+         track_popularity, release_year) |>
+  bind_cols(setNames(coords$A_minmax, c("x_A", "y_A")),
+            setNames(coords$B_minmax, c("x_B", "y_B")),
+            setNames(coords$A_rank,   c("x_A_rank", "y_A_rank")),
+            setNames(coords$B_rank,   c("x_B_rank", "y_B_rank")))
+
+write_csv(song_coords, file.path(out_dir, "song_coordinates.csv"))
+saveRDS(maps, file.path(out_dir, "mood_maps.rds"))  # frozen transforms
+# TODO: once the final map is chosen, export only that one (track_id, x, y)
+# and document its scaler / weights / bounds in the report appendix.
+head(song_coords)
+```
+
+# 5. Evaluation
+
+There are no mood labels, so "accuracy" is defined through the measures below.
+
+```{r}
+#| label: eval-helpers
+# Share of the total standardized variance that the 2 map axes can reproduce:
+# regress every z-scored feature on the two raw axis scores and average R^2.
+# Works for any W, so Map A and Map B are on the same footing.
+var_explained_2d <- function(Z, W) {
+  S <- Z %*% W
+  r2 <- apply(Z, 2, function(z) summary(lm(z ~ S))$r.squared)
+  list(overall = mean(r2), by_feature = r2)
+}
+
+# congruence() is defined in section 3A (factor-analysis chunk).
+
+# Fit Map A from scratch on a subset of rows (refit scaler + PCA), with the
+# same sign convention and the same column order as W_A (x = PC2, y = PC1).
+fit_map_A <- function(df, rescale = "minmax") {
+  X <- prep_features(df); sc <- fit_scaler(X); Z <- apply_scaler(X, sc)
+  W <- orient_axes(prcomp(Z)$rotation[, 1:2])[, c("PC2", "PC1")]
+  colnames(W) <- colnames(W_A)
+  build_map(Z, W, sc, rescale)
+}
+fit_map_B <- function(df, rescale = "minmax") {
+  X <- prep_features(df); sc <- fit_scaler(X); Z <- apply_scaler(X, sc)
+  build_map(Z, W_b, sc, rescale)
+}
+
+displacement <- function(P, Q) {
+  d <- sqrt((P$x - Q$x)^2 + (P$y - Q$y)^2)
+  c(mean_dist = mean(d), p90_dist = unname(quantile(d, .9)),
+    cor_x = cor(P$x, Q$x), cor_y = cor(P$y, Q$y))
+}
+```
+
+## 5.1 Interpretability and variance explained
+
+```{r}
+#| label: eval-variance
+ve <- list(A = var_explained_2d(Z_fit, W_A), B = var_explained_2d(Z_fit, W_b))
+sapply(ve, `[[`, "overall")
+round(sapply(ve, `[[`, "by_feature"), 2)
+save_tab(tibble(feature = c("OVERALL", audio_features),
+                A = c(ve$A$overall, ve$A$by_feature), B = c(ve$B$overall, ve$B$by_feature)),
+         "eval_variance_explained")
+# TODO: interpretability is a judgement call - write one plain-language
+# sentence per axis for each map and ask: could the client explain it?
+```
+
+## 5.2 Stability: bootstrap
+
+```{r}
+#| label: eval-bootstrap
+n_boot <- 50  # TODO: 200+ for the final report
+boot <- replicate(n_boot, {
+  m <- fit_map_A(fit_set[sample(nrow(fit_set), replace = TRUE), ])
+  c(cong1 = congruence(m$W[, 1], W_A[, 1]),
+    cong2 = congruence(m$W[, 2], W_A[, 2]),
+    displacement(place_song(songs, m), coords$A_minmax))
+})
+boot_summary <- apply(boot, 1, quantile, c(.05, .5, .95))
+round(boot_summary, 3)
+save_tab(as_tibble(boot_summary, rownames = "quantile"), "eval_bootstrap_A")
+# Map B has fixed weights, so only its scaler/bounds vary -> near-perfect by design.
+```
+
+## 5.3 Stability: leave-one-genre-out
+
+```{r}
+#| label: eval-logo
+logo <- lapply(levels(songs$playlist_genre), function(g) {
+  train <- fit_set |> filter(playlist_genre != g)
+  mA <- fit_map_A(train); mB <- fit_map_B(train)
+  held <- songs$playlist_genre == g
+  bind_rows(
+    c(map = "A", left_out = g,
+      displacement(place_song(songs[held, ], mA), coords$A_minmax[held, ])),
+    c(map = "B", left_out = g,
+      displacement(place_song(songs[held, ], mB), coords$B_minmax[held, ]))
+  )
+}) |> bind_rows() |> mutate(across(-c(map, left_out), as.numeric))
+logo |> mutate(across(where(is.numeric), ~ round(.x, 3)))
+save_tab(logo, "eval_leave_one_genre_out")
+# TODO: if one genre (e.g. rock or edm) moves a lot, discuss it as a limitation.
+```
+
+## 5.4 Face validity
+
+High-high: 
+
+```{r}
+#| label: eval-face
+corner_songs <- function(coord_df, k = 5) {
+  targets <- tibble(region = c("low-low", "high-low", "low-high", "high-high", "centre"),
+                    tx = c(0, 1, 0, 1, .5), ty = c(0, 0, 1, 1, .5))
+  bind_cols(songs |> select(track_name, track_artist, playlist_genre), coord_df) |>
+    cross_join(targets) |>
+    mutate(d = sqrt((x - tx)^2 + (y - ty)^2)) |>
+    group_by(region) |> slice_min(d, n = k, with_ties = FALSE) |>
+    select(region, track_name, track_artist, playlist_genre, x, y)
+}
+bind_rows(A = corner_songs(coords$A_minmax), B = corner_songs(coords$B_minmax), .id = "map") |>
+  save_tab("eval_face_validity_corners")
+
+bind_cols(songs |> select(playlist_genre), coords$A_minmax) |>
+  group_by(playlist_genre) |> summarise(x = mean(x), y = mean(y))
+# TODO: team listens to a sample of songs per corner and records agreement.
+```
+
+## 5.5 Coverage of the square
+Are songtracks distributed in all five regions?
+```{r}
+#| label: eval-coverage
+coverage <- function(U, n_grid = 10) {
+  cell <- table(factor(pmin(floor(U$x * n_grid), n_grid - 1), 0:(n_grid - 1)),
+                factor(pmin(floor(U$y * n_grid), n_grid - 1), 0:(n_grid - 1)))
+  c(empty_cells = mean(cell == 0),
+    cells_lt10  = mean(cell < 10),
+    max_over_median = max(cell) / median(cell[cell > 0]))
+}
+cov_tab <- sapply(coords, coverage)
+round(cov_tab, 3)
+save_tab(as_tibble(cov_tab, rownames = "measure"), "eval_coverage")
+# Lower empty share and max/median ratio = more even use of the square.
+```
+
+```{r}
+#| label: eval-coverage-plot
+#| fig-height: 4
+lapply(names(coords), function(nm)
+  ggplot(coords[[nm]], aes(x, y)) +
+    geom_bin_2d(bins = 20) +
+    scale_fill_viridis_c(trans = "log10") +
+    coord_equal() + labs(title = nm, x = NULL, y = NULL)) |>
+  wrap_plots(ncol = 4, guides = "collect") |>
+  save_fig(name = "eval_coverage_density", width = 12, height = 4)
+```
+
+## 5.6 Placing new songs: holdout vs full refit
+
+```{r}
+#| label: eval-holdout
+holdout_idx <- sample(nrow(fit_set), round(0.2 * nrow(fit_set)))
+train <- fit_set[-holdout_idx, ]; hold <- fit_set[holdout_idx, ]
+
+holdout_eval <- function(fit_fun) {
+  frozen <- fit_fun(train)
+  full   <- fit_fun(fit_set)  
+  rbind(holdout_songs  = displacement(place_song(hold,  frozen), place_song(hold,  full)),
+        existing_songs = displacement(place_song(train, frozen), place_song(train, full)))
+}
+holdout_res <- list(A = holdout_eval(fit_map_A), B = holdout_eval(fit_map_B))
+lapply(holdout_res, round, 4)
+save_tab(bind_rows(lapply(holdout_res, as_tibble, rownames = "songs"), .id = "map"), "eval_holdout")
+# Small mean_dist => placing new songs with the frozen map is almost the same
+# as refitting, so existing songs never need to move.
+```
+
+# 6. Visualizations
+
+```{r}
+#| label: viz-overall
+plot_map <- function(U, colour = NULL, title = NULL, ...) {
+  df <- bind_cols(songs, U)
+  ggplot(df, aes(x, y)) +
+    geom_point(aes(colour = {{ colour }}), size = 0.3, alpha = 0.4, ...) +
+    coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+    labs(title = title)
+}
+plot_map(coords$A_minmax, title = "Map A: overall") +
+  labs(x = axis_names_A["x"], y = axis_names_A["y"])
+save_fig("map_A_overall", width = 7, height = 7)
+```
+
+```{r}
+#| label: viz-genre
+#| fig-height: 6
+plot_map(coords$A_minmax, playlist_genre, title = "Map A by genre") +
+  facet_wrap(~ playlist_genre) + guides(colour = "none")
+save_fig("map_A_by_genre", width = 9, height = 6)
+```
+
+```{r}
+#| label: viz-feature
+#| fig-height: 7
+feat_to_show <- c("energy", "valence", "danceability", "acousticness", "loudness", "tempo")
+bind_cols(songs, coords$A_minmax) |>
+  select(x, y, all_of(feat_to_show)) |>
+  pivot_longer(all_of(feat_to_show), names_to = "feature") |>
+  group_by(feature) |> mutate(value = percent_rank(value)) |> ungroup() |>
+  ggplot(aes(x, y, colour = value)) +
+  geom_point(size = 0.2, alpha = 0.4) +
+  scale_colour_viridis_c(name = "feature\npercentile") +
+  facet_wrap(~ feature, ncol = 3) +
+  coord_equal() + labs(title = "Map A coloured by feature")
+save_fig("map_A_by_feature", width = 10, height = 7)
+```
+
+```{r}
+#| label: viz-a-vs-b
+p_ab <- (plot_map(coords$A_minmax, playlist_genre, title = "Map A (PCA)") +
+   labs(x = "Groove (PC2)", y = "Intensity (PC1)") +
+   plot_map(coords$B_minmax, playlist_genre, title = "Map B (valence x energy)") +
+   labs(x = "valence", y = "energy")) +
+  plot_layout(guides = "collect") &
+  guides(colour = guide_legend(override.aes = list(size = 2, alpha = 1)))
+save_fig("map_A_vs_B", p_ab, width = 12, height = 6)
+```
+
+# 7. Placing a new song: `place_song()`
+
+`place_song()` (defined in section 4) takes raw audio features and the frozen
+map object and returns (x, y). It never refits anything.
+
+```{r}
+#| label: place-song-demo
+final_map <- maps$A_minmax  
+new_song <- tibble(danceability = 0.65, energy = 0.80, loudness = -5,
+                   speechiness = 0.05, acousticness = 0.10, instrumentalness = 0,
+                   liveness = 0.12, valence = 0.70, tempo = 120, duration_ms = 210000)
+place_song(new_song, final_map)
+
+# maps <- readRDS(file.path(proj_root, "output", "mood_maps.rds")); place_song(new_song, maps$A_minmax)
+
+```
+
+
+
+```{r}
+#| label: session-info
+sessionInfo()
+```

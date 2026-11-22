@@ -1,0 +1,51 @@
+map,region,track_name,track_artist,playlist_genre,x,y
+A,centre,(I've Had) The Time of My Life,Bill Medley,rock,0.5011843251396463,0.5009101842947418
+A,centre,I Still Haven't Found What I'm Looking For,U2,rock,0.5040449659035611,0.5013732899347209
+A,centre,C'est la vie,Achille Lauro,r&b,0.49609408552939965,0.49678049561363563
+A,centre,Em Off,Matheus Queiroz,rap,0.4981537545250239,0.5048909065855115
+A,centre,Q.U.E.E.N.,Janelle Monáe,pop,0.5037461740818202,0.5041245473302257
+A,high-high,HUMBLE. - SKRILLEX REMIX,Skrillex,pop,1,0.9962238613082155
+A,high-high,BLUE JUICE,gizmo,rap,0.9441883638900217,0.9911907806098984
+A,high-high,"Further Up (Na, Na, Na, Na, Na)",Static & Ben El,r&b,0.9444297874792411,0.9672958404095572
+A,high-high,U Played (feat. Lil Baby),Moneybagg Yo,rap,0.9742127623035471,0.925703197455634
+A,high-high,ATL Hoe,Baby D.,rap,0.996545647675651,0.9209563799488155
+A,high-low,Mosaic - Skit,Psalm Trees,rap,1,0
+A,high-low,whereucomefrom.,oofoe,rap,1,0
+A,high-low,al pasito/timeless,n o r m a l,rap,1,0
+A,high-low,The Rhythm,Kwame,rap,1,2.462038538429759e-4
+A,high-low,Good Guy,Frank Ocean,r&b,0.9719733151533235,0
+A,low-high,Move To The City - Live In Japan / 1992,Guns N' Roses,rock,0,1
+A,low-high,Sweet Child O' Mine - Live In Paris / 1992,Guns N' Roses,rock,0,1
+A,low-high,Banzai - Live,Miguel Rios,rock,0,1
+A,low-high,Peace in Misery,Death Remains,rock,0,1
+A,low-high,Music Is Our Religion,Blasterjaxx,edm,0,1
+A,low-low,Smile - EP Version,Janelle Monáe,pop,0,0
+A,low-low,SILHOUETTE,Lorn,pop,0,0
+A,low-low,stakra,Ryuichi Sakamoto,pop,0,0
+A,low-low,A Minute to Breathe,Trent Reznor and Atticus Ross,pop,0,0
+A,low-low,Alignment,Guustavv,rap,0,0
+B,centre,Old School Heart,Arjuna Oakes,r&b,0.501151189562548,0.5031847133757961
+B,centre,Ordinary Day,Cali Life Style,latin,0.49895844753864704,0.49554140127388524
+B,centre,Crocodile Tears,Unlike Pluto,pop,0.4967657055147462,0.49554140127388524
+B,centre,Tengo Tantas Ganas de Ti,Arcangel,latin,0.5055366736103497,0.5031847133757961
+B,centre,Starboy,The Weeknd,edm,0.49347659247889486,0.5019108280254776
+B,high-high,La Despedida,Daddy Yankee,latin,1,1
+B,high-high,Saturday Night's Alright (For Fighting),Elton John,rock,0.9989036289880495,1
+B,high-high,Be Sharp Say Nowt - Original Mix,Patrick Topping,edm,0.9989036289880495,1
+B,high-high,Around The World,Aqua,pop,1,0.9898089171974521
+B,high-high,You May Be Right,Billy Joel,rock,1,0.9898089171974521
+B,high-low,Mosaic - Skit,Psalm Trees,rap,0.9989036289880495,0
+B,high-low,yellow chords,jhfly,rap,0.997807257976099,0
+B,high-low,Long Ago,Wun Two,rap,0.9923254029163469,0
+B,high-low,What a Day,Goldenninjah,rap,0.9912290319043964,0
+B,high-low,whereucomefrom.,oofoe,rap,0.9989036289880495,0.011464968152866106
+B,low-high,American Capitalist,Five Finger Death Punch,rock,0,1
+B,low-high,Nightfall by the Sea,Shaman,latin,0,1
+B,low-high,Rain Forest and Tropical Beach Sound,Nature Sounds Nature Music,latin,0,1
+B,low-high,Chill Waves & Wind in Leaves,Pinetree Way,latin,0,1
+B,low-high,Forest Rain,Rain Recordings,latin,0,1
+B,low-low,Cybertronic Purgatory - EP Version,Janelle Monáe,pop,0,0
+B,low-low,Tail Lights,Makeup And Vanity Set,pop,0,0
+B,low-low,SILHOUETTE,Lorn,pop,0,0
+B,low-low,A Minute to Breathe,Trent Reznor and Atticus Ross,pop,0,0
+B,low-low,The Cat,Eprom,rap,0,0
