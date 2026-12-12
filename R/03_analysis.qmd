@@ -9,7 +9,7 @@ library(patchwork)
 library(scales)
 
 set.seed(5954)
-theme_set(theme_minimal(base_size = 11))
+# plot theme (dark, slide style) is set in functions.R
 
 # Shared paths, feature list and helpers (works from R/ or the project root)
 source(if (file.exists("functions.R")) "functions.R" else file.path("R", "functions.R"))
@@ -76,11 +76,37 @@ pa_tab |>
   ggplot(aes(component, eigenvalue, colour = series, linetype = series)) +
   geom_line() + geom_point() +
   scale_x_continuous(breaks = seq_along(eig_obs)) +
-  scale_colour_manual(values = c("black", "grey55")) +
+  scale_colour_manual(values = c(mm_col[["green"]], mm_col[["subtext"]])) +
   labs(title = "Scree plot with parallel analysis",
        x = "principal component", y = "eigenvalue", colour = NULL, linetype = NULL) +
   theme(legend.position = "bottom")
 save_fig("pca_scree_parallel", width = 7, height = 4.5)
+```
+
+The same result as share of variance: each bar is one component's share of the
+total variance; the two map axes together keep about 37%.
+
+```{r}
+#| label: variance-explained-plot
+tot <- sum(eig_obs)
+ve_tab <- pa_tab |>
+  mutate(pct = 100 * observed / tot, null_pct = 100 * null_q95 / tot,
+         cum_pct = cumsum(pct), on_map = component <= 2)
+ggplot(ve_tab, aes(component)) +
+  geom_col(aes(y = pct, fill = on_map), width = 0.7, show.legend = FALSE) +
+  geom_line(aes(y = null_pct), colour = mm_col[["subtext"]], linetype = "dashed") +
+  geom_text(aes(y = pct, label = sprintf("%.0f%%", pct)), vjust = -0.5, size = 3.5) +
+  annotate("text", x = 1.5, y = max(ve_tab$pct) + 5,
+           label = sprintf("PC1 + PC2 = %.0f%% of all variance", ve_tab$cum_pct[2]),
+           colour = mm_col[["green"]], fontface = "bold", size = 5, family = mm_font_body,
+           hjust = 0) +
+  annotate("text", x = 10.4, y = ve_tab$null_pct[10] + 1.5, label = "noise level",
+           colour = mm_col[["subtext"]], size = 3.5, hjust = 1, family = mm_font_body) +
+  scale_fill_manual(values = c(`TRUE` = mm_col[["green"]], `FALSE` = "#4A4A4A")) +
+  scale_x_continuous(breaks = ve_tab$component, labels = paste0("PC", ve_tab$component)) +
+  scale_y_continuous(labels = function(v) paste0(v, "%"), expand = expansion(mult = c(0, 0.1))) +
+  labs(title = "Variance explained by each component", x = NULL, y = "share of total variance")
+save_fig("pca_variance_explained", width = 7, height = 4.5)
 ```
 
 With about 28,000 songs the null eigenvalues are all very close to 1 (from
@@ -125,7 +151,7 @@ two map axes. A 2D map summarises the "big" structure, not every feature.
 
 Plain-language axis names (from the loadings above):
 
-* **PC1, Intensity: calm / acoustic -> loud / energetic.** Large positive
+* **PC1, vitality: calm / acoustic -> loud / energetic.** Large positive
   loadings for energy (0.61) and loudness (0.55), large negative for
   acousticness (-0.49). Its correlation with energy is 0.90.
   
@@ -138,16 +164,16 @@ Plain-language axis names (from the loadings above):
 
 The two axes match the arousal (PC1) and valence-like (PC2) dimensions of the
 usual mood models, which is a good sign for interpretability. On the map we
-put Groove on x and Intensity on y, the same layout as Map B
+put Groove on x and vitality on y, the same layout as Map B
 (valence x energy), so the two maps can be compared side by side.
 
 ```{r}
 #| label: final-axes-A
-# Final Map A weights: x = PC2 (Groove), y = PC1 (Intensity)
+# Final Map A weights: x = PC2 (Groove), y = PC1 (vitality)
 W_A <- W_pca[, c("PC2", "PC1")]
-colnames(W_A) <- c("groove", "intensity")
+colnames(W_A) <- c("groove", "vitality")
 axis_names_A <- c(x = "Groove: long / instrumental -> danceable / upbeat",
-                  y = "Intensity: calm / acoustic -> loud / energetic")
+                  y = "vitality: calm / acoustic -> loud / energetic")
 round(W_A, 2)
 ```
 
@@ -176,7 +202,7 @@ simply copies one feature, so the FA solution is less trustworthy than it
 looks. Most other features have uniquenesses above 0.85, i.e. the 2-factor
 model leaves them almost entirely unexplained.
 
-So the two methods agree on the Intensity axis and broadly agree on the second
+So the two methods agree on the vitality axis and broadly agree on the second
 axis (danceability plus valence as the "upbeat" direction). We keep PCA: it
 gives the same picture, it has no convergence or Heywood problems, and a new
 song is placed with a fixed weighted sum of its z-scores, whereas FA factor
@@ -193,6 +219,7 @@ loadings_df <- bind_rows(
 
 ggplot(loadings_df, aes(loading, reorder(feature, loading), fill = loading > 0)) +
   geom_col(show.legend = FALSE) +
+  scale_fill_manual(values = c(`FALSE` = mm_col[["neg"]], `TRUE` = mm_col[["green"]])) +
   facet_grid(method ~ axis) +
   labs(title = "Loadings of the two map axes", x = "loading", y = NULL)
 save_fig("axes_loadings", width = 8, height = 6)
@@ -227,6 +254,7 @@ tibble(u1 = umap_xy[, 1], u2 = umap_xy[, 2],
        genre = fit_set$playlist_genre[umap_idx]) |>
   ggplot(aes(u1, u2, colour = genre)) +
   geom_point(size = 0.4, alpha = 0.5) +
+  scale_colour_genre() +
   labs(title = "UMAP of the audio features (5,000 tracks, reference only)",
        x = "UMAP 1 (no meaning)", y = "UMAP 2 (no meaning)")
 save_fig("umap_reference", width = 7, height = 6)
@@ -451,13 +479,18 @@ save_tab(as_tibble(cov_tab, rownames = "measure"), "eval_coverage")
 ```{r}
 #| label: eval-coverage-plot
 #| fig-height: 4
-lapply(names(coords), function(nm)
-  ggplot(coords[[nm]], aes(x, y)) +
-    geom_bin_2d(bins = 20) +
-    scale_fill_viridis_c(trans = "log10") +
-    coord_equal() + labs(title = nm, x = NULL, y = NULL)) |>
-  wrap_plots(ncol = 4, guides = "collect") |>
-  save_fig(name = "eval_coverage_density", width = 12, height = 4)
+# Map A only, so both panels share the Groove / Vitality axes
+# (Map B numbers are in eval_coverage.csv)
+bind_rows(lapply(coords[c("A_minmax", "A_rank")], function(U) U[, c("x", "y")]), .id = "map") |>
+  mutate(map = factor(map, levels = c("A_minmax", "A_rank"),
+                      labels = c("Min-max scaling", "Rank scaling"))) |>
+  ggplot(aes(x, y)) +
+  geom_bin_2d(bins = 20) +
+  scale_fill_mm_seq(trans = "log10", name = "songs\nper cell") +
+  facet_wrap(~ map, ncol = 2) +
+  coord_equal() +
+  labs(title = "Song density on Map A", x = "Groove (PC2)", y = "Vitality (PC1)")
+save_fig("eval_coverage_density", width = 9, height = 4.8)
 ```
 
 ## 5.6 Placing new songs: holdout vs full refit
@@ -488,6 +521,7 @@ plot_map <- function(U, colour = NULL, title = NULL, ...) {
   df <- bind_cols(songs, U)
   ggplot(df, aes(x, y)) +
     geom_point(aes(colour = {{ colour }}), size = 0.3, alpha = 0.4, ...) +
+    scale_colour_genre() +
     coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
     labs(title = title)
 }
@@ -500,7 +534,8 @@ save_fig("map_A_overall", width = 7, height = 7)
 #| label: viz-genre
 #| fig-height: 6
 plot_map(coords$A_minmax, playlist_genre, title = "Map A by genre") +
-  facet_wrap(~ playlist_genre) + guides(colour = "none")
+  facet_wrap(~ playlist_genre) + guides(colour = "none") +
+  labs(x = "Groove (PC2)", y = "Vitality (PC1)")
 save_fig("map_A_by_genre", width = 9, height = 6)
 ```
 
@@ -514,16 +549,17 @@ bind_cols(songs, coords$A_minmax) |>
   group_by(feature) |> mutate(value = percent_rank(value)) |> ungroup() |>
   ggplot(aes(x, y, colour = value)) +
   geom_point(size = 0.2, alpha = 0.4) +
-  scale_colour_viridis_c(name = "feature\npercentile") +
+  scale_colour_mm_seq(name = "feature\npercentile") +
   facet_wrap(~ feature, ncol = 3) +
-  coord_equal() + labs(title = "Map A coloured by feature")
+  coord_equal() +
+  labs(title = "Map A coloured by feature", x = "Groove (PC2)", y = "Vitality (PC1)")
 save_fig("map_A_by_feature", width = 10, height = 7)
 ```
 
 ```{r}
 #| label: viz-a-vs-b
 p_ab <- (plot_map(coords$A_minmax, playlist_genre, title = "Map A (PCA)") +
-   labs(x = "Groove (PC2)", y = "Intensity (PC1)") +
+   labs(x = "Groove (PC2)", y = "Vitality (PC1)") +
    plot_map(coords$B_minmax, playlist_genre, title = "Map B (valence x energy)") +
    labs(x = "valence", y = "energy")) +
   plot_layout(guides = "collect") &

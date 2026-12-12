@@ -22,7 +22,7 @@ number-sections: true
 # load the libraries we will need in this document
 library(tidyverse)
 library(patchwork)
-theme_set(theme_minimal(base_size = 11))
+# plot theme (dark, slide style) is set in functions.R
 
 source(if (file.exists("functions.R")) "functions.R" else file.path("R", "functions.R"))
 ```
@@ -81,7 +81,7 @@ data_clean |>
   select(all_of(audio_features)) |>
   pivot_longer(everything(), names_to = "feature") |>
   ggplot(aes(value)) +
-  geom_histogram(bins = 40, fill = "grey40") +
+  geom_histogram(bins = 40, fill = mm_col[["green"]]) +
   facet_wrap(~ feature, scales = "free", ncol = 4) +
   labs(title = "Distributions of audio features (unique tracks)", x = NULL, y = NULL)
 save_fig("eda_distributions", width = 10, height = 6)
@@ -97,7 +97,7 @@ data_clean |>
   count(playlist_genre) |>
   mutate(share = n / sum(n)) |>
   ggplot(aes(reorder(playlist_genre, n), n)) +
-  geom_col(fill = "grey40") +
+  geom_col(fill = mm_col[["green"]]) +
   geom_text(aes(label = scales::percent(share, 0.1)), hjust = -0.1, size = 3) +
   coord_flip() +
   labs(title = "Genre balance (unique tracks)", x = NULL, y = "tracks")
@@ -119,8 +119,8 @@ cor_mat <- cor(data_clean[, c(audio_features, "track_popularity", "release_year"
 as.data.frame(as.table(cor_mat)) |>
   ggplot(aes(Var1, Var2, fill = Freq)) +
   geom_tile() +
-  geom_text(aes(label = sprintf("%.2f", Freq)), size = 2.6) +
-  scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b",
+  geom_text(aes(label = sprintf("%.2f", Freq)), size = 2.6, colour = mm_col[["text"]]) +
+  scale_fill_gradient2(low = "#3A86FF", mid = mm_col[["panel"]], high = mm_col[["green"]],
                        limits = c(-1, 1), name = "r") +
   labs(title = "Correlation of audio features, popularity and year", x = NULL, y = NULL) +
   theme(axis.text.x = element_text(angle = 45, hjust = 1))
@@ -145,7 +145,7 @@ data_clean |>
   select(playlist_genre, energy, valence, danceability, acousticness) |>
   pivot_longer(-playlist_genre, names_to = "feature") |>
   ggplot(aes(playlist_genre, value)) +
-  geom_boxplot(outlier.size = 0.3) +
+  geom_boxplot(outlier.size = 0.3, colour = mm_col[["text"]], fill = mm_col[["green"]], alpha = 0.6) +
   facet_wrap(~ feature, ncol = 2) +
   labs(title = "Key features by genre", x = NULL, y = NULL)
 save_fig("eda_features_by_genre", width = 9, height = 6)
@@ -264,8 +264,8 @@ count(key_d, feature, size)
 key_d |>
   mutate(key_mode = reorder(key_mode, cohens_d)) |>
   ggplot(aes(cohens_d, key_mode)) +
-  geom_col(fill = "grey40") +
-  geom_vline(xintercept = c(-0.2, 0.2), linetype = "dashed", colour = "#b2182b") +
+  geom_col(fill = mm_col[["green"]]) +
+  geom_vline(xintercept = c(-0.2, 0.2), linetype = "dashed", colour = mm_col[["neg"]]) +
   facet_wrap(~ feature) +
   labs(title = "Effect size of each key vs all other songs",
        subtitle = "red dashed lines: |d| = 0.2 (threshold for a small effect)",
@@ -295,11 +295,11 @@ tibble(
 ```{r}
 #| label: eda-popularity-year
 p1 <- ggplot(data_clean, aes(track_popularity)) +
-  geom_histogram(bins = 40, fill = "grey40") +
+  geom_histogram(bins = 40, fill = mm_col[["green"]]) +
   labs(title = "Popularity", x = NULL)
 p2 <- data_clean |> filter(release_year >= 1960) |>
   count(release_year) |>
-  ggplot(aes(release_year, n)) + geom_col(fill = "grey40") +
+  ggplot(aes(release_year, n)) + geom_col(fill = mm_col[["green"]]) +
   labs(title = "Release year", x = NULL)
 p3 <- data_clean |> filter(release_year >= 1960) |>
   group_by(release_year) |>
@@ -321,7 +321,7 @@ A simple, intuitive map: valence (x) by energy (y).
 #| label: explanatory-valence-energy
 ggplot(data_clean, aes(valence, energy)) +
   geom_bin_2d(bins = 40) +
-  scale_fill_viridis_c(name = "songs") +
+  scale_fill_mm_seq(name = "songs") +
   coord_equal() +
   labs(title = "Songs by valence and energy",
        x = "valence (sad -> happy)", y = "energy (calm -> intense)")
