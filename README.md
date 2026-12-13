@@ -3,7 +3,7 @@ STSCI 5954 client project, The Group of Four (Cooper, Ellie, Jerry, Tomtom). Cli
 
 The client wants a square "mood map" where a listener drags a dot to pick music. This repository answers two questions: what should the two axes mean, and where does each song land? We compare two maps built from 10 Spotify audio features:
 
-Map A (recommended): plain PCA. x = Groove (PC2: danceable, upbeat, wordy vs. long, instrumental), y = Vitality (PC1: loud, energetic vs. calm, acoustic). Together the two axes keep about 37% of the variation in the 10 features.
+Map A (our method): plain PCA. x = Groove (PC2: danceable, upbeat, wordy vs. long, instrumental), y = Vitality (PC1: loud, energetic vs. calm, acoustic). Together the two axes keep about 37% of the variation in the 10 features.
 
 Map B (baseline): the Energy and Valence map (x = valence, y = energy), which keeps about 30%.
 
@@ -52,6 +52,8 @@ install.packages(c("tidyverse", "patchwork", "scales", "gridExtra", "gtable",
 install.packages(c("ragg", "systemfonts", "uwot"))
 ```
 
+
+
 ## How to run
 
 Open `Moodmap Project.Rproj` in RStudio, then render (or run) in order:
@@ -61,3 +63,7 @@ Open `Moodmap Project.Rproj` in RStudio, then render (or run) in order:
 3. `R/03_analysis.qmd` 
 
 Packages: tidyverse, patchwork, scales (uwot optional, for the UMAP reference plot).
+
+## Use of generative AI
+
+Claude is used in drafting part of R code(analysis realization, graph design) and also used for overall debugging based on our analysis options.
