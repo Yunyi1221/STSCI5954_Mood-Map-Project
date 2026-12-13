@@ -137,11 +137,8 @@ save_tab(tibble(feature = audio_features, PC1 = W_pca[, 1], PC2 = W_pca[, 2],
                 RC1 = W_vm[, 1], RC2 = W_vm[, 2]), "loadings_pca_varimax")
 ```
 
-**Decision: plain PCA is the final Map A.** Varimax turns the PCA axes by only
-about 5 degrees, and the loadings barely change (no loading moves by more
-than about 0.05). So rotation does not make the axes easier to name. Plain PCA keeps
-two properties that the rotated version loses: PC1 is by definition the
-direction with the most variance, and the two axis scores are uncorrelated.
+Varimax turns the PCA axes by only about 5 degrees, and the loadings barely change (no loading moves by more
+than about 0.05). So rotation does not make the axes easier to name. Plain PCA keeps two properties that the rotated version loses: PC1 is by definition the direction with the most variance, and the two axis scores are uncorrelated.
 It is also simpler to explain and to refit.
 
 The first two components explain 21.7% and 15.4% of the standardized variance
@@ -151,20 +148,14 @@ two map axes. A 2D map summarises the "big" structure, not every feature.
 
 Plain-language axis names (from the loadings above):
 
-* **PC1, vitality: calm / acoustic -> loud / energetic.** Large positive
-  loadings for energy (0.61) and loudness (0.55), large negative for
-  acousticness (-0.49). Its correlation with energy is 0.90.
+PC1, vitality: calm / acoustic -> loud / energetic.
+Large positive loadings for energy (0.61) and loudness (0.55), large negative for acousticness (-0.49). Its correlation with energy is 0.90.
   
   
-* **PC2, Groove: long / instrumental -> danceable / upbeat.** Positive for
-  danceability (0.60), valence (0.54) and speechiness (0.35); negative for
-  instrumentalness (-0.30), duration (-0.25) and tempo (-0.23). Its
-  correlation with valence is 0.67, so it is the map's "positive mood"
-  direction, but it is driven by danceability as much as by valence.
+PC2, Groove: long / instrumental -> danceable / upbeat.
+Positive for danceability (0.60), valence (0.54) and speechiness (0.35); negative for instrumentalness (-0.30), duration (-0.25) and tempo (-0.23). Its correlation with valence is 0.67, so it is the map's "positive mood" direction, but it is driven by danceability as much as by valence.
 
-The two axes match the arousal (PC1) and valence-like (PC2) dimensions of the
-usual mood models, which is a good sign for interpretability. On the map we
-put Groove on x and vitality on y, the same layout as Map B
+The two axes match the arousal (PC1) and valence-like (PC2) dimensions of the usual mood models, which is a good sign for interpretability. On the map we put Groove on x and vitality on y, the same layout as Map B
 (valence x energy), so the two maps can be compared side by side.
 
 ```{r}
@@ -267,10 +258,10 @@ matrix, and the rescaling rule. `build_map()` stores all of it in one object.
 
 Two rescaling rules:
 
-* **min-max** with robust bounds (1st/99th percentile of the fitted scores,
+min-max： with robust bounds (1st/99th percentile of the fitted scores,
   values outside are clamped to 0/1). Keeps distances, but dense regions stay
   dense.
-* **rank** (empirical CDF of the fitted scores). Spreads songs evenly along
+rank： (empirical CDF of the fitted scores). Spreads songs evenly along
   each axis, so the square is used more uniformly, but distances lose meaning.
 
 ```{r}
@@ -343,8 +334,6 @@ song_coords <- songs |>
 
 write_csv(song_coords, file.path(out_dir, "song_coordinates.csv"))
 saveRDS(maps, file.path(out_dir, "mood_maps.rds"))  # frozen transforms
-# TODO: once the final map is chosen, export only that one (track_id, x, y)
-# and document its scaler / weights / bounds in the report appendix.
 head(song_coords)
 ```
 
@@ -363,10 +352,6 @@ var_explained_2d <- function(Z, W) {
   list(overall = mean(r2), by_feature = r2)
 }
 
-# congruence() is defined in section 3A (factor-analysis chunk).
-
-# Fit Map A from scratch on a subset of rows (refit scaler + PCA), with the
-# same sign convention and the same column order as W_A (x = PC2, y = PC1).
 fit_map_A <- function(df, rescale = "minmax") {
   X <- prep_features(df); sc <- fit_scaler(X); Z <- apply_scaler(X, sc)
   W <- orient_axes(prcomp(Z)$rotation[, 1:2])[, c("PC2", "PC1")]
@@ -395,15 +380,13 @@ round(sapply(ve, `[[`, "by_feature"), 2)
 save_tab(tibble(feature = c("OVERALL", audio_features),
                 A = c(ve$A$overall, ve$A$by_feature), B = c(ve$B$overall, ve$B$by_feature)),
          "eval_variance_explained")
-# TODO: interpretability is a judgement call - write one plain-language
-# sentence per axis for each map and ask: could the client explain it?
 ```
 
 ## 5.2 Stability: bootstrap
 
 ```{r}
 #| label: eval-bootstrap
-n_boot <- 50  # TODO: 200+ for the final report
+n_boot <- 50 
 boot <- replicate(n_boot, {
   m <- fit_map_A(fit_set[sample(nrow(fit_set), replace = TRUE), ])
   c(cong1 = congruence(m$W[, 1], W_A[, 1]),
@@ -413,7 +396,6 @@ boot <- replicate(n_boot, {
 boot_summary <- apply(boot, 1, quantile, c(.05, .5, .95))
 round(boot_summary, 3)
 save_tab(as_tibble(boot_summary, rownames = "quantile"), "eval_bootstrap_A")
-# Map B has fixed weights, so only its scaler/bounds vary -> near-perfect by design.
 ```
 
 ## 5.3 Stability: leave-one-genre-out
@@ -433,7 +415,6 @@ logo <- lapply(levels(songs$playlist_genre), function(g) {
 }) |> bind_rows() |> mutate(across(-c(map, left_out), as.numeric))
 logo |> mutate(across(where(is.numeric), ~ round(.x, 3)))
 save_tab(logo, "eval_leave_one_genre_out")
-# TODO: if one genre (e.g. rock or edm) moves a lot, discuss it as a limitation.
 ```
 
 ## 5.4 Face validity
@@ -456,7 +437,6 @@ bind_rows(A = corner_songs(coords$A_minmax), B = corner_songs(coords$B_minmax), 
 
 bind_cols(songs |> select(playlist_genre), coords$A_minmax) |>
   group_by(playlist_genre) |> summarise(x = mean(x), y = mean(y))
-# TODO: team listens to a sample of songs per corner and records agreement.
 ```
 
 ## 5.5 Coverage of the square
@@ -491,26 +471,6 @@ bind_rows(lapply(coords[c("A_minmax", "A_rank")], function(U) U[, c("x", "y")]),
   coord_equal() +
   labs(title = "Song density on Map A", x = "Groove (PC2)", y = "Vitality (PC1)")
 save_fig("eval_coverage_density", width = 9, height = 4.8)
-```
-
-## 5.6 Placing new songs: holdout vs full refit
-
-```{r}
-#| label: eval-holdout
-holdout_idx <- sample(nrow(fit_set), round(0.2 * nrow(fit_set)))
-train <- fit_set[-holdout_idx, ]; hold <- fit_set[holdout_idx, ]
-
-holdout_eval <- function(fit_fun) {
-  frozen <- fit_fun(train)
-  full   <- fit_fun(fit_set)  
-  rbind(holdout_songs  = displacement(place_song(hold,  frozen), place_song(hold,  full)),
-        existing_songs = displacement(place_song(train, frozen), place_song(train, full)))
-}
-holdout_res <- list(A = holdout_eval(fit_map_A), B = holdout_eval(fit_map_B))
-lapply(holdout_res, round, 4)
-save_tab(bind_rows(lapply(holdout_res, as_tibble, rownames = "songs"), .id = "map"), "eval_holdout")
-# Small mean_dist => placing new songs with the frozen map is almost the same
-# as refitting, so existing songs never need to move.
 ```
 
 # 6. Visualizations
@@ -567,26 +527,3 @@ p_ab <- (plot_map(coords$A_minmax, playlist_genre, title = "Map A (PCA)") +
 save_fig("map_A_vs_B", p_ab, width = 12, height = 6)
 ```
 
-# 7. Placing a new song: `place_song()`
-
-`place_song()` (defined in section 4) takes raw audio features and the frozen
-map object and returns (x, y). It never refits anything.
-
-```{r}
-#| label: place-song-demo
-final_map <- maps$A_minmax  
-new_song <- tibble(danceability = 0.65, energy = 0.80, loudness = -5,
-                   speechiness = 0.05, acousticness = 0.10, instrumentalness = 0,
-                   liveness = 0.12, valence = 0.70, tempo = 120, duration_ms = 210000)
-place_song(new_song, final_map)
-
-# maps <- readRDS(file.path(proj_root, "output", "mood_maps.rds")); place_song(new_song, maps$A_minmax)
-
-```
-
-
-
-```{r}
-#| label: session-info
-sessionInfo()
-```
