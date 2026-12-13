@@ -66,4 +66,4 @@ Packages: tidyverse, patchwork, scales (uwot optional, for the UMAP reference pl
 
 ## Use of generative AI
 
-Claude is used in drafting part of R code(analysis realization, graph design) and also used for overall debugging based on our analysis options.
+Claude is used in drafting part of R code(analysis realization, graph design) and also used for overall debugging based on our analysis desicions.
